@@ -1,0 +1,125 @@
+# The development network.
+#
+# Lets other projects use this project's network. Google calls this Shared VPC.
+# platform-management attaches each domain's project to it.
+apiVersion: compute.cnrm.cloud.google.com/v1beta1
+kind: ComputeSharedVPCHostProject
+metadata:
+  name: dev-host
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+    cnrm.cloud.google.com/project-id: pf-b62b8328-dev-platform
+---
+apiVersion: compute.cnrm.cloud.google.com/v1beta1
+kind: ComputeNetwork
+metadata:
+  name: dev-vpc
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+    cnrm.cloud.google.com/project-id: pf-b62b8328-dev-platform
+spec:
+  # Only the subnet below. Otherwise Google adds one in every region.
+  autoCreateSubnetworks: false
+  routingMode: REGIONAL
+---
+# The addresses. platform-management has the same ranges in apps/files/dev.json, so change both.
+apiVersion: compute.cnrm.cloud.google.com/v1beta1
+kind: ComputeSubnetwork
+metadata:
+  name: dev-subnet
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+    cnrm.cloud.google.com/project-id: pf-b62b8328-dev-platform
+spec:
+  networkRef:
+    name: dev-vpc
+  region: us-central1
+  # The machines have no public address. This lets them reach Google's own services.
+  privateIpGoogleAccess: true
+  # The machines.
+  ipCidrRange: 10.120.0.0/24
+  # The cluster finds these two by name.
+  secondaryIpRange:
+    - rangeName: pods
+      ipCidrRange: 10.121.0.0/19
+    - rangeName: services
+      ipCidrRange: 10.122.0.0/22
+---
+# Here only because the way out below needs a router.
+apiVersion: compute.cnrm.cloud.google.com/v1beta1
+kind: ComputeRouter
+metadata:
+  name: dev-router
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+    cnrm.cloud.google.com/project-id: pf-b62b8328-dev-platform
+spec:
+  networkRef:
+    name: dev-vpc
+  region: us-central1
+---
+# The way out to the internet for machines and pods. Nobody can start a connection inward through it.
+# Google calls this Cloud NAT, short for network address translation.
+apiVersion: compute.cnrm.cloud.google.com/v1beta1
+kind: ComputeRouterNAT
+metadata:
+  name: dev-nat
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+    cnrm.cloud.google.com/project-id: pf-b62b8328-dev-platform
+spec:
+  region: us-central1
+  routerRef:
+    name: dev-router
+  natIpAllocateOption: AUTO_ONLY
+  sourceSubnetworkIpRangesToNat: ALL_SUBNETWORKS_ALL_IP_RANGES
+  logConfig:
+    enable: true
+    filter: ERRORS_ONLY
+---
+# Lets Google's health checks reach port 8080 on the cluster's machines and pods.
+# The two ranges are Google's own.
+apiVersion: compute.cnrm.cloud.google.com/v1beta1
+kind: ComputeFirewall
+metadata:
+  name: dev-health
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+    cnrm.cloud.google.com/project-id: pf-b62b8328-dev-platform
+spec:
+  networkRef:
+    name: dev-vpc
+  direction: INGRESS
+  sourceRanges:
+    - 35.191.0.0/16
+    - 130.211.0.0/22
+  targetServiceAccounts:
+    - name: gke-dev-nodes
+  allow:
+    - protocol: tcp
+      ports:
+        - "8080"

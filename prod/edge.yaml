@@ -1,0 +1,172 @@
+# Production's public front door. One address, one certificate and one web firewall serve every public route.
+# Never rename anything here. Production's gateway finds the address, the certificate and the firewall by this name.
+apiVersion: compute.cnrm.cloud.google.com/v1beta1
+kind: ComputeAddress
+metadata:
+  name: prod-edge
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+    cnrm.cloud.google.com/project-id: pf-b62b8328-prod-platform
+spec:
+  location: global
+  addressType: EXTERNAL
+  ipVersion: IPV4
+---
+# The web firewall. Google calls it Cloud Armor. It reads the rules from the lowest priority number up,
+# and the first match wins.
+apiVersion: compute.cnrm.cloud.google.com/v1beta1
+kind: ComputeSecurityPolicy
+metadata:
+  name: prod-edge
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+    cnrm.cloud.google.com/project-id: pf-b62b8328-prod-platform
+spec:
+  type: CLOUD_ARMOR
+  rule:
+    - action: deny(403)
+      priority: 1000
+      description: Block SQL injection.
+      match:
+        expr:
+          expression: evaluatePreconfiguredWaf('sqli-v33-stable')
+      # Cloudflare's sign-in cookie is a long random token that looks like SQL injection.
+      # Everything else is still checked.
+      preconfiguredWafConfig:
+        exclusion:
+          - targetRuleSet: sqli-v33-stable
+            requestCookie:
+              - operator: EQUALS
+                value: CF_Authorization
+    # Cloudflare's IPv4 addresses, copied from https://www.cloudflare.com/ips-v4 on
+    # 28 December 2026. Keep this current: once rule 3000 is enforced, visitors who
+    # arrive through a range missing from this list are refused.
+    # A rule holds at most 10 ranges, so the list needs two.
+    - action: allow
+      priority: 2000
+      description: Allow Cloudflare, part 1.
+      match:
+        versionedExpr: SRC_IPS_V1
+        config:
+          srcIpRanges:
+            - 173.245.48.0/20
+            - 103.21.244.0/22
+            - 103.22.200.0/22
+            - 103.31.4.0/22
+            - 141.101.64.0/18
+            - 108.162.192.0/18
+            - 190.93.240.0/20
+            - 188.114.96.0/20
+            - 197.234.240.0/22
+            - 198.41.128.0/17
+    - action: allow
+      priority: 2001
+      description: Allow Cloudflare, part 2.
+      match:
+        versionedExpr: SRC_IPS_V1
+        config:
+          srcIpRanges:
+            - 162.158.0.0/15
+            - 104.16.0.0/13
+            - 104.24.0.0/14
+            - 172.64.0.0/13
+            - 131.0.72.0/22
+    # Log only for now. Remove "preview" to start refusing.
+    - action: deny(403)
+      priority: 3000
+      description: Refuse everyone else.
+      preview: true
+      match:
+        versionedExpr: SRC_IPS_V1
+        config:
+          srcIpRanges:
+            - "*"
+    - action: allow
+      priority: 2147483647
+      description: Default rule.
+      match:
+        versionedExpr: SRC_IPS_V1
+        config:
+          srcIpRanges:
+            - "*"
+---
+# Proves to Google that we own the domain, through a DNS record.
+# A record for each project lets another project hold a certificate for this domain too.
+apiVersion: certificatemanager.cnrm.cloud.google.com/v1beta1
+kind: CertificateManagerDNSAuthorization
+metadata:
+  name: prod-edge
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+spec:
+  projectRef:
+    name: pf-b62b8328-prod-platform
+  domain: juniperbaylabs.com
+  type: PER_PROJECT_RECORD
+---
+# Google issues and renews this certificate. It covers every name directly under the domain.
+apiVersion: certificatemanager.cnrm.cloud.google.com/v1beta1
+kind: CertificateManagerCertificate
+metadata:
+  name: prod-edge
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+spec:
+  projectRef:
+    name: pf-b62b8328-prod-platform
+  location: global
+  managed:
+    domains:
+      - "*.juniperbaylabs.com"
+    dnsAuthorizationsRefs:
+      - name: prod-edge
+---
+# The gateway names this map. The entry after it says which certificate answers for which address.
+apiVersion: certificatemanager.cnrm.cloud.google.com/v1beta1
+kind: CertificateManagerCertificateMap
+metadata:
+  name: prod-edge
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+spec:
+  projectRef:
+    name: pf-b62b8328-prod-platform
+---
+apiVersion: certificatemanager.cnrm.cloud.google.com/v1beta1
+kind: CertificateManagerCertificateMapEntry
+metadata:
+  name: prod-edge
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+spec:
+  projectRef:
+    name: pf-b62b8328-prod-platform
+  mapRef:
+    name: prod-edge
+  certificatesRefs:
+    - name: prod-edge
+  hostname: "*.juniperbaylabs.com"
