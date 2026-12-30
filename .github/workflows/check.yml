@@ -1,0 +1,49 @@
+# Checks the network files on each pull request and each push to main.
+# It never signs in to Google Cloud, so it cannot tell whether the files match what is live.
+#
+# The job name below, `network files`, is meant to be a required status check. Renaming it
+# would leave every pull request waiting for a check that never runs.
+name: check
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  network:
+    name: network files
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Each copy gets its own folder, so a file in the change cannot take the place of
+      # main's copy or of a program that runs below.
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          path: change
+          persist-credentials: false
+
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: main
+          path: main
+          persist-credentials: false
+
+      # -I ignores any pip.py in this folder. --user, because the system's own folder is read only.
+      - run: python3 -I -m pip install --user 'PyYAML==6.0.3'
+
+      # Main's copy goes first. It catches a pull request that loosens a rule and uses it.
+      # This guards against mistakes only: this workflow comes from the pull request too.
+      - name: Check the network files with main's copy of the check
+        if: hashFiles('main/scripts/check.py') != ''
+        run: python3 main/scripts/check.py --root change --before main
+
+      - name: Check the network files
+        run: python3 change/scripts/check.py --before main
+
+      - name: The check refuses every known mistake
+        run: python3 change/scripts/check.py --self-test
