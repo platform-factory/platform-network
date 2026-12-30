@@ -7,16 +7,16 @@ Each environment's private network in Google Cloud, and production's public addr
 | [dev](dev/network.yaml), [staging](staging/network.yaml), [prod](prod/network.yaml) `network.yaml` | The private network, the address ranges for machines, pods and services, the way out to the internet, and the firewall rule that lets in Google's health checks |
 | [prod/edge.yaml](prod/edge.yaml) | Production's public front door: the address, the certificate and the web firewall |
 
-**Being set up.** These networks already exist, and the comparison below shows no difference from them. [platform-management](https://github.com/platform-factory/platform-management) made them and still holds their settings. Nothing applies the files here yet. Everything here about applying a change describes what comes next.
+**In use since 30 December 2026**, in all three environments. [platform-management](https://github.com/platform-factory/platform-management) made these networks first. Taking them over changed nothing in Google Cloud.
 
-Two programs on the management cluster will do the work. Argo CD copies the files from GitHub to the cluster. Config Connector turns each object in them into the real thing in Google Cloud.
+Two programs on the management cluster do the work. Argo CD copies the files from GitHub to the cluster. Config Connector turns each object in them into the real thing in Google Cloud.
 
 ## Change a network
 
 A merge here changes nothing by itself. An administrator applies one environment at a time, dev first.
 
 1. **Open a pull request.** The check allows only the objects, lines and address ranges that fit the rules in [scripts/check.py](scripts/check.py). To allow something new, change those rules in an earlier pull request. The check refuses a pull request that changes a network file together with anything in `scripts/` or `.github/`.
-2. **Compare** from the merged commit: `kubectl diff -f dev/network.yaml` on the management cluster. It asks the cluster what would change and stores nothing. It should show only the change you want. Once Argo CD has applied a file, each object also shows the line `argocd.argoproj.io/tracking-id` as removed. That is Argo CD's own mark, so ignore it.
+2. **Compare** from the merged commit: `kubectl diff -f dev/network.yaml` on the management cluster. It asks the cluster what would change and stores nothing. It should show only the change you want. Each object also shows the line `argocd.argoproj.io/tracking-id` as removed. That is Argo CD's own mark, so ignore it.
 3. **Apply that exact commit** to one environment: sync the Argo CD application `network-dev`, `network-staging` or `network-prod`. Use only a commit that is on `main`. Argo CD does not check this, so check first: `git merge-base --is-ancestor COMMIT origin/main`.
 4. **Look again.** `kubectl wait --for=condition=Ready -f dev/network.yaml --timeout=5m` should say `condition met` for every object. Then look at the thing you changed in Google Cloud, before you go on to the next environment.
 
