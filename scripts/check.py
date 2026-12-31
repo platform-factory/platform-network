@@ -10,22 +10,27 @@ import re
 import subprocess
 import sys
 import tempfile
-from ipaddress import IPv4Network
+from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-# A copy of this project changes these four values, and the same prefix in the files.
+# A copy of this project changes these six values, and the same prefix in the files.
 PREFIX = "pf-b62b8328"
 # Every environment has a line here and a folder of that name. The range is its cluster's control plane. That
 # is in use but not in these files. Both come from apps/files/<folder>.json in platform-management.
-ENVIRONMENTS = {"dev": "172.28.255.240/28", "staging": "172.29.255.240/28", "prod": "172.27.255.240/28"}
+ENVIRONMENTS = {"dev": "172.28.255.240/28", "staging": "172.29.255.240/28", "prod": "172.27.255.240/28",
+                "sharednp": "172.26.255.240/28", "sharedprd": "172.25.255.240/28"}
 # The ones that may have a public address. Only an environment that platform-management marks as production can.
 PUBLIC = ["prod"]
 # The management cluster's own ranges. Also in use, and also not in these files.
 MANAGEMENT = ["10.240.0.0/24", "10.241.0.0/19", "10.242.0.0/22", "172.30.255.240/28"]
 PRIVATE = [IPv4Network(block) for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+# The private connection: who may send logs and metrics, and which environment receives them. platform-config
+# has the same under "connection" in fleet/dev/values.yaml.
+SENDERS = ["dev", "staging", "prod"]
+RECEIVER = "sharedprd"
 # Google's health checks come from these two ranges.
 HEALTH_CHECKS = ("35.191.0.0/16", "130.211.0.0/22")
 
@@ -37,10 +42,11 @@ def belongs():
         ".github/CODEOWNERS", ".github/workflows/check.yml", ".gitignore", "CITATION.cff", "LICENSE", "NOTICE",
         "README.md", "scripts/check.py", *(f"{env}/network.yaml" for env in ENVIRONMENTS),
         *(f"{env}/edge.yaml" for env in PUBLIC if env in ENVIRONMENTS),
+        *(f"{env}/connection.yaml" for env in (*SENDERS, RECEIVER) if env in ENVIRONMENTS),
     }
 
 
-# The four rules below look at one value and return what is wrong with it, or nothing.
+# The rules below look at one value and return what is wrong with it, or nothing.
 def anything(value):
     return None
 
@@ -67,6 +73,26 @@ def single_ports(value):
                 or not all(isinstance(port, str) and re.fullmatch("[0-9]+", port) for port in rule["ports"]):
             return "should list TCP ports one by one, each in quotes"
     return None
+
+
+def one_address(value):
+    # problems() also checks that it is one of the environment's own.
+    try:
+        IPv4Address(value if isinstance(value, str) else "")
+    except ValueError:
+        return "is not an address"
+    return None
+
+
+def link(start, env, kind, name="[a-z][-a-z0-9]*"):
+    """The rule for a full Google name in one environment's project. Config Connector wants some with a start."""
+    path = f"{re.escape(start)}projects/{PREFIX}-{env}-platform/regions/[a-z0-9-]+/{kind}/{name}"
+
+    def rule(value):
+        if isinstance(value, str) and re.fullmatch(path, value):
+            return None
+        return f"should be {start}projects/{PREFIX}-{env}-platform/regions/, a region, /{kind}/ and a name"
+    return rule
 
 
 def allowed(env):
@@ -108,6 +134,38 @@ def allowed(env):
         "targetServiceAccounts": [{"name": f"gke-{env}-nodes"}],
         "allow": (single_ports, [{"protocol": "tcp", "ports": ["8080"]}]),
     }
+    google, place = "https://www.googleapis.com/compute/v1/", f"projects/{PREFIX}-{env}-platform/regions/us-central1"
+    if env in SENDERS:
+        # An address of its own that leads to the receiver, and nowhere else. Nothing can come back in through it.
+        yield "connection", "ComputeAddress", name("shared"), {
+            "location": network["region"],
+            "addressType": "INTERNAL",
+            "address": (one_address, f"10.{number}.0.100"),
+            "subnetworkRef": {"name": name("subnet")},
+        }
+        yield "connection", "ComputeForwardingRule", name("shared"), {
+            "location": network["region"],
+            "loadBalancingScheme": "",  # Google wants it empty for this use.
+            "networkRef": network["networkRef"],
+            "ipAddress": {"addressRef": {
+                "external": (link(google, env, "addresses", name("shared")), f"{google}{place}/addresses/{name('shared')}")}},
+            "target": {"serviceAttachmentRef": {"name": f"{RECEIVER}-receiver"}},
+        }
+    if env == RECEIVER:
+        yield "connection", "ComputeSubnetwork", name("connection"), {
+            **network, "purpose": "PRIVATE_SERVICE_CONNECT", "ipCidrRange": block(3)}
+        yield "connection", "ComputeServiceAttachment", name("receiver"), {
+            "projectRef": {"name": f"{PREFIX}-{env}-platform"},
+            "location": network["region"],
+            # Only these projects, with one connection each. Anybody else would wait for a yes that never comes.
+            "connectionPreference": "ACCEPT_MANUAL",
+            "consumerAcceptLists": [
+                {"projectRef": {"name": f"{PREFIX}-{sender}-platform"}, "connectionLimit": 1} for sender in SENDERS],
+            "natSubnets": [{"name": name("connection")}],
+            "enableProxyProtocol": False,
+            # The cluster makes the load balancer in front of the receiver, and Google picks its name.
+            "targetServiceRef": {"external": (link("", env, "forwardingRules"), f"{place}/forwardingRules/a0123456789")},
+        }
     if env not in PUBLIC:
         return
     # The cluster's gateway finds the address, the certificate map and the web firewall by this name.
@@ -137,7 +195,7 @@ def whole(env, kind, name, spec):
         "cnrm.cloud.google.com/deletion-policy": "abandon",
         "cnrm.cloud.google.com/state-into-spec": "absent",
     }
-    if compute:
+    if compute and "projectRef" not in (spec or {}):
         annotations["cnrm.cloud.google.com/project-id"] = f"{PREFIX}-{env}-platform"
     return {
         "apiVersion": f"{'compute' if compute else 'certificatemanager'}.cnrm.cloud.google.com/v1beta1",
@@ -251,7 +309,7 @@ def problems(root, before=None):
         found = load(root)
     except ValueError as error:
         return [str(error)]
-    known, seen, used = expected(), set(), []
+    known, seen, used, machines, addresses = expected(), set(), [], {}, []
     elsewhere = [("the management cluster", cidr) for cidr in MANAGEMENT]
     elsewhere += [(f"the {env} control plane", cidr) for env, cidr in ENVIRONMENTS.items()]
     for owner, cidr in elsewhere:
@@ -275,12 +333,20 @@ def problems(root, before=None):
         elif key in seen:
             wrong.append(f"{title} is here twice")
         elif key[1] == "ComputeSubnetwork":
-            for row in (doc["spec"], *doc["spec"]["secondaryIpRange"]):
+            if "secondaryIpRange" in doc["spec"]:
+                machines[file.split("/")[0]] = IPv4Network(doc["spec"]["ipCidrRange"])
+            for row in (doc["spec"], *doc["spec"].get("secondaryIpRange", [])):
                 new = IPv4Network(row["ipCidrRange"])
                 wrong += [f"{title}: {new} overlaps {old}, which belongs to {owner}"
                           for owner, old in used if new.overlaps(old)]
                 used.append((key[2], new))
+        elif key[1] == "ComputeAddress" and "address" in doc["spec"]:
+            addresses.append((file.split("/")[0], title, IPv4Address(doc["spec"]["address"])))
         seen.add(key)
+    for env, title, address in addresses:
+        # Google keeps the first two and the last two addresses of a range for itself.
+        if env not in machines or address not in list(machines[env])[2:-2]:
+            wrong.append(f"{title}: {address} is not a free address among the machines of {env}")
     # The first pull request has nothing to compare with.
     if before and any((before / folder).is_dir() for folder in ENVIRONMENTS):
         if all(contents(root, places) != contents(before, places) for places in (ENVIRONMENTS, ("scripts", ".github"))):
@@ -309,6 +375,7 @@ def sample(root):
 
 
 DEV, STAGING, EDGE = "dev/network.yaml", "staging/network.yaml", "prod/edge.yaml"
+SEND, RECEIVE = "dev/connection.yaml", "shared/connection.yaml"
 LABEL = "app.kubernetes.io/managed-by: platform-management\n"
 ABANDON = "cnrm.cloud.google.com/deletion-policy: abandon\n"
 STATE = "cnrm.cloud.google.com/state-into-spec: absent\n"
@@ -378,6 +445,27 @@ MISTAKES = {
     "a certificate proved by another record": (EDGE, "    dnsAuthorizationsRefs:\n    - name: prod-edge", "    dnsAuthorizationsRefs:\n    - name: dev-edge"),
     "another certificate": (EDGE, "  certificatesRefs:\n  - name: prod-edge", "  certificatesRefs:\n  - name: other"),
     "another certificate map": (EDGE, "  mapRef:\n    name: prod-edge", "  mapRef:\n    name: other"),
+    # The private connection.
+    "an address of another environment": (SEND, "address: 10.0.0.100", "address: 10.10.0.100"),
+    "a pod's address": (SEND, "address: 10.0.0.100", "address: 10.1.0.100"),
+    "an address that Google keeps": (SEND, "address: 10.0.0.100", "address: 10.0.0.1"),
+    "no address, so Google picks one": (SEND, "  address: 10.0.0.100\n", ""),
+    "a public address for the connection": (SEND, "addressType: INTERNAL", "addressType: EXTERNAL"),
+    "a connection to another receiver": (SEND, "name: shared-receiver", "name: other-receiver"),
+    "a connection by address to somebody else": (
+        SEND, "      name: shared-receiver", "      external: projects/somebody/regions/us-central1/serviceAttachments/x"),
+    "a connection that uses another environment's address": (SEND, f"{PREFIX}-dev-platform/regions", f"{PREFIX}-prod-platform/regions"),
+    "a connection that is a load balancer": (SEND, "loadBalancingScheme: ''", "loadBalancingScheme: INTERNAL"),
+    "a connection from every region": (SEND, "  loadBalancingScheme: ''\n", "  loadBalancingScheme: ''\n  allowPscGlobalAccess: true\n"),
+    "a receiver open to everybody": (RECEIVE, "ACCEPT_MANUAL", "ACCEPT_AUTOMATIC"),
+    "one more sender": (RECEIVE, "  natSubnets:\n", "  - projectRef:\n      external: projects/somebody\n    connectionLimit: 1\n  natSubnets:\n"),
+    "another sender": (RECEIVE, f"name: {PREFIX}-staging-platform", f"name: {PREFIX}-mgmt"),
+    "a sender with more connections": (RECEIVE, "connectionLimit: 1", "connectionLimit: 10"),
+    "another thing behind the receiver": (RECEIVE, "forwardingRules/a0123456789", "targetPools/a0123456789"),
+    "another environment's load balancer": (RECEIVE, f"{PREFIX}-shared-platform/regions", f"{PREFIX}-prod-platform/regions"),
+    "a range for the connection that is in use": (RECEIVE, "ipCidrRange: 10.33.0.0/24", "ipCidrRange: 10.31.0.0/24"),
+    "an ordinary range for the connection": (RECEIVE, "  purpose: PRIVATE_SERVICE_CONNECT\n", ""),
+    "machines in the connection's range": (DEV, "ipCidrRange: 10.0.0.0/24", "ipCidrRange: 10.33.0.0/25"),
     # How the file is written.
     "a line twice": (DEV, "  autoCreateSubnetworks: false\n", "  autoCreateSubnetworks: true\n  autoCreateSubnetworks: false\n"),
     "not YAML": (DEV, "spec:", "spec: ["),
@@ -406,10 +494,13 @@ ORDINARY = {
     "another web firewall rule": (EDGE, "  rule:\n", "  rule:\n  - action: deny(403)\n    priority: 2\n    match:\n      config:\n        srcIpRanges:\n        - '*'\n"),
     "another public domain": (EDGE, "example.com", "example.org"),
     "a comment": (DEV, "spec:\n", "# Why this is here.\nspec:\n"),
+    "another address for the connection": (SEND, "address: 10.0.0.100", "address: 10.0.0.250"),
+    "another load balancer in front of the receiver": (RECEIVE, "a0123456789", "a9876543210"),
 }
 
 
 def self_test():
+    global RECEIVER
     failed = []
     # The command itself must fail too. It knows this copy's own environments, so this comes first.
     with tempfile.TemporaryDirectory() as temporary:
@@ -420,8 +511,8 @@ def self_test():
         assert done.returncode == 1 and "sourceRanges" in done.stdout, done
     # Made-up environments and ranges, like the made-up files, so a copy with others can run this too.
     ENVIRONMENTS.clear()
-    ENVIRONMENTS.update(dev="172.28.255.240/28", staging="172.29.255.240/28", prod="172.27.255.240/28")
-    PUBLIC[:], MANAGEMENT[:] = ["prod"], ["10.240.0.0/24"]
+    ENVIRONMENTS.update(dev="172.28.255.240/28", staging="172.29.255.240/28", prod="172.27.255.240/28", shared="172.26.255.240/28")
+    PUBLIC[:], MANAGEMENT[:], SENDERS[:], RECEIVER = ["prod"], ["10.240.0.0/24"], ["dev", "staging"], "shared"
 
     def result(change, before=None):
         with tempfile.TemporaryDirectory() as temporary:
@@ -463,7 +554,7 @@ def self_test():
         refused(title, edit(*case))
     for title, case in ORDINARY.items():
         assert not (wrong := result(edit(*case))), (title, wrong)
-    for name in ("dev/extra.yaml", "dev/edge.yaml", "dev/extra.json", "dev/.argocd-source.yaml", "prod/more/extra.yaml",
+    for name in ("dev/extra.yaml", "dev/edge.yaml", "prod/connection.yaml", "dev/extra.json", "dev/.argocd-source.yaml", "prod/more/extra.yaml",
                  "mgmt/network.yaml", "Scripts/argparse.py", "scripts/yaml/__init__.py", "pip.py", ".gitmodules",
                  "scripts/__pycache__/check.cpython-313.pyc", ".gitattributes", ".github/workflows/other.yml"):
         refused(name, add(name))
