@@ -6,7 +6,7 @@ Each environment's private network in Google Cloud, and its public address if it
 |---|---|
 | [dev](dev/network.yaml), [staging](staging/network.yaml), [prod](prod/network.yaml) `network.yaml` | The private network, the address ranges for machines, pods and services, the way out to the internet, and the firewall rule that lets in Google's health checks |
 | [sharednp](sharednp/network.yaml), [sharedprd](sharedprd/network.yaml) `network.yaml` | The same, for the two [shared services environments](https://github.com/platform-factory/platform-factory/blob/main/docs/adr/0038-two-shared-services-environments.md) |
-| [sharedprd](sharedprd/connection.yaml) `connection.yaml` | The private way for logs and metrics to reach `shared-prod`, see [below](#the-private-connection) |
+| [dev](dev/connection.yaml), [staging](staging/connection.yaml), [prod](prod/connection.yaml), [sharedprd](sharedprd/connection.yaml) `connection.yaml` | The private way for logs and metrics to reach `shared-prod`, see [below](#the-private-connection) |
 | [prod/edge.yaml](prod/edge.yaml) | Production's public front door: the address, the certificate and the web firewall |
 
 **In use since 30 December 2026**, in `dev`, `staging` and `prod`. [platform-management](https://github.com/platform-factory/platform-management) made these networks first. Taking them over changed nothing in Google Cloud.
@@ -85,7 +85,7 @@ It costs about $40 a month: $7 for each sender's address, and $18 for the load b
        external: projects/pf-b62b8328-sharedprd-platform/regions/us-central1/forwardingRules/NAME-FROM-STEP-2
    ```
 
-4. Add each sender's own `connection.yaml`, with its address and what that leads to. Not earlier: the next sync for any other reason would start paying for an address that leads nowhere. Sync `network-dev`. Then switch on development's collector in platform-config. Look at it for a while before you do staging, and then production.
+4. Sync `network-dev`. Then switch on development's collector in platform-config. Look at it for a while before you do staging, and then production.
 
 **While the attachment exists, Google refuses to change or delete the load balancer behind it.** A new load balancer has a new name, and the attachment cannot be pointed at it. So to replace the receiver's `Service`, [remove the attachment](#remove-something) first, also in Google Cloud, and then repeat steps 2 and 3.
 
