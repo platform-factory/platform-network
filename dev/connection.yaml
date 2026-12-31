@@ -1,0 +1,48 @@
+# The way for development's logs and metrics to reach shared-prod. Nothing can come back in through it.
+# Google calls this Private Service Connect.
+#
+# The address. platform-config has the same one in fleet/dev/values.yaml, so change both.
+apiVersion: compute.cnrm.cloud.google.com/v1beta1
+kind: ComputeAddress
+metadata:
+  name: dev-shared
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+    cnrm.cloud.google.com/project-id: pf-b62b8328-dev-platform
+spec:
+  location: us-central1
+  addressType: INTERNAL
+  # One of the machines' addresses, near the end of their range.
+  address: 10.120.0.250
+  subnetworkRef:
+    name: dev-subnet
+---
+# What the address leads to: the receiver in shared-prod, and nothing else.
+apiVersion: compute.cnrm.cloud.google.com/v1beta1
+kind: ComputeForwardingRule
+metadata:
+  name: dev-shared
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+    cnrm.cloud.google.com/project-id: pf-b62b8328-dev-platform
+spec:
+  location: us-central1
+  # Google wants this empty for a connection of this kind.
+  loadBalancingScheme: ""
+  networkRef:
+    name: dev-vpc
+  ipAddress:
+    addressRef:
+      # The address above, by its full Google name. Config Connector accepts nothing shorter here.
+      external: https://www.googleapis.com/compute/v1/projects/pf-b62b8328-dev-platform/regions/us-central1/addresses/dev-shared
+  target:
+    serviceAttachmentRef:
+      name: sharedprd-receiver
