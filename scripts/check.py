@@ -16,26 +16,28 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
-# A copy of this project changes this value, and the same value in the files.
+# A copy of this project changes these four values, and the same prefix in the files.
 PREFIX = "pf-b62b8328"
-# Ranges that are in use but not in these files. They come from platform-management.
-ELSEWHERE = {
-    "the management cluster": ("10.240.0.0/24", "10.241.0.0/19", "10.242.0.0/22", "172.30.255.240/28"),
-    "the dev control plane": ("172.28.255.240/28",),
-    "the staging control plane": ("172.29.255.240/28",),
-    "the prod control plane": ("172.27.255.240/28",),
-}
+# Every environment has a line here and a folder of that name. The range is its cluster's control plane. That
+# is in use but not in these files. Both come from apps/files/<folder>.json in platform-management.
+ENVIRONMENTS = {"dev": "172.28.255.240/28", "staging": "172.29.255.240/28", "prod": "172.27.255.240/28"}
+# The ones that may have a public address. Only an environment that platform-management marks as production can.
+PUBLIC = ["prod"]
+# The management cluster's own ranges. Also in use, and also not in these files.
+MANAGEMENT = ["10.240.0.0/24", "10.241.0.0/19", "10.242.0.0/22", "172.30.255.240/28"]
 PRIVATE = [IPv4Network(block) for block in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
 # Google's health checks come from these two ranges.
 HEALTH_CHECKS = ("35.191.0.0/16", "130.211.0.0/22")
 
-FOLDERS = ("dev", "staging", "prod")
-# Nothing else may be in this repository. Argo CD will apply whatever is in the folders,
-# so a file with a surprising name could do harm unread.
-FILES = {
-    ".github/CODEOWNERS", ".github/workflows/check.yml", ".gitignore", "CITATION.cff", "LICENSE", "NOTICE",
-    "README.md", "scripts/check.py", "prod/edge.yaml", *(f"{env}/network.yaml" for env in FOLDERS),
-}
+
+def belongs():
+    """Every file that may be here. Argo CD applies whatever is in the folders, so a file with a
+    surprising name could do harm unread."""
+    return {
+        ".github/CODEOWNERS", ".github/workflows/check.yml", ".gitignore", "CITATION.cff", "LICENSE", "NOTICE",
+        "README.md", "scripts/check.py", *(f"{env}/network.yaml" for env in ENVIRONMENTS),
+        *(f"{env}/edge.yaml" for env in PUBLIC if env in ENVIRONMENTS),
+    }
 
 
 # The four rules below look at one value and return what is wrong with it, or nothing.
@@ -75,7 +77,7 @@ def allowed(env):
     """
     name = f"{env}-{{}}".format
     network = {"networkRef": {"name": name("vpc")}, "region": (anything, "us-central1")}
-    number = 10 * FOLDERS.index(env)
+    number = 10 * list(ENVIRONMENTS).index(env)
 
     def block(second):
         return private, f"10.{number + second}.0.0/24"
@@ -106,9 +108,9 @@ def allowed(env):
         "targetServiceAccounts": [{"name": f"gke-{env}-nodes"}],
         "allow": (single_ports, [{"protocol": "tcp", "ports": ["8080"]}]),
     }
-    if env != "prod":
+    if env not in PUBLIC:
         return
-    # Production's gateway finds the address, the certificate map and the web firewall by this name.
+    # The cluster's gateway finds the address, the certificate map and the web firewall by this name.
     edge = {"name": name("edge")}
     project = {"projectRef": {"name": f"{PREFIX}-{env}-platform"}}
     yield "edge", "ComputeAddress", edge["name"], {
@@ -153,23 +155,24 @@ def whole(env, kind, name, spec):
 
 def expected():
     return {(f"{env}/{file}.yaml", kind, name): whole(env, kind, name, spec)
-            for env in FOLDERS for file, kind, name, spec in allowed(env)}
+            for env in ENVIRONMENTS for file, kind, name, spec in allowed(env)}
 
 
 def misplaced(root):
     """Return every path that does not belong here."""
-    wrong = []
+    wrong, known = [], belongs()
     for place, folders, files in os.walk(root):
         here = Path(place)
         if here == root:
-            folders[:] = [name for name in folders if name != ".git"]
+            # Git never commits this name. In a worktree it is a file.
+            folders[:], files = ([name for name in names if name != ".git"] for names in (folders, files))
         elif not folders and not files:
             # Git shows a submodule this way. Argo CD would fetch what it points to.
             wrong.append(f"{here.relative_to(root)}: an empty folder")
         for name in (*folders, *files):
             path = here / name
-            if path.is_symlink() or (name in files and path.relative_to(root).as_posix() not in FILES):
-                wrong.append(f"{path.relative_to(root)}: does not belong here. FILES in scripts/check.py lists what does")
+            if path.is_symlink() or (name in files and path.relative_to(root).as_posix() not in known):
+                wrong.append(f"{path.relative_to(root)}: does not belong here. belongs() in scripts/check.py lists what does")
     return sorted(wrong)
 
 
@@ -206,7 +209,7 @@ def read(path):
 def load(root):
     """Return (file, object) for every object. A folder that is not there yet has none."""
     found = []
-    for folder in FOLDERS:
+    for folder in ENVIRONMENTS:
         for path in sorted((root / folder).glob("*")):
             file = path.relative_to(root).as_posix()
             try:
@@ -248,8 +251,16 @@ def problems(root, before=None):
         found = load(root)
     except ValueError as error:
         return [str(error)]
-    known, seen = expected(), set()
-    used = [(owner, IPv4Network(cidr)) for owner, ranges in ELSEWHERE.items() for cidr in ranges]
+    known, seen, used = expected(), set(), []
+    elsewhere = [("the management cluster", cidr) for cidr in MANAGEMENT]
+    elsewhere += [(f"the {env} control plane", cidr) for env, cidr in ENVIRONMENTS.items()]
+    for owner, cidr in elsewhere:
+        if problem := private(cidr):
+            return [f"scripts/check.py: {owner}: {cidr} {problem}"]
+        new = IPv4Network(cidr)
+        wrong += [f"scripts/check.py: {owner}: {new} overlaps {old}, which belongs to {other}"
+                  for other, old in used if new.overlaps(old)]
+        used.append((owner, new))
     for file, doc in found:
         try:
             key = file, str(doc["kind"]), str(doc["metadata"]["name"])
@@ -271,8 +282,8 @@ def problems(root, before=None):
                 used.append((key[2], new))
         seen.add(key)
     # The first pull request has nothing to compare with.
-    if before and any((before / folder).is_dir() for folder in FOLDERS):
-        if all(contents(root, places) != contents(before, places) for places in (FOLDERS, ("scripts", ".github"))):
+    if before and any((before / folder).is_dir() for folder in ENVIRONMENTS):
+        if all(contents(root, places) != contents(before, places) for places in (ENVIRONMENTS, ("scripts", ".github"))):
             wrong.append("scripts/ or .github/ and the network files changed together. Use two pull requests, "
                          "so the change to what runs is read by itself")
     return wrong
@@ -292,7 +303,7 @@ def sample(root):
     objects = {}
     for (file, _, _), want in expected().items():
         objects.setdefault(file, []).append(yaml.safe_dump(example(want), sort_keys=False, width=999))
-    for name in FILES:
+    for name in belongs():
         (root / name).parent.mkdir(parents=True, exist_ok=True)
         (root / name).write_text("---\n".join(objects.get(name, [])))
 
@@ -400,9 +411,17 @@ ORDINARY = {
 
 def self_test():
     failed = []
-    # Made-up ranges, like the made-up files, so a copy with other ranges can run this too.
-    ELSEWHERE.clear()
-    ELSEWHERE.update({"the management cluster": ("10.240.0.0/24",), "the prod control plane": ("172.27.255.240/28",)})
+    # The command itself must fail too. It knows this copy's own environments, so this comes first.
+    with tempfile.TemporaryDirectory() as temporary:
+        sample(Path(temporary))
+        for path in Path(temporary).glob("*/network.yaml"):
+            path.write_text(path.read_text().replace("35.191.0.0/16", "0.0.0.0/0"))
+        done = subprocess.run([sys.executable, __file__, "--root", temporary], capture_output=True, text=True)
+        assert done.returncode == 1 and "sourceRanges" in done.stdout, done
+    # Made-up environments and ranges, like the made-up files, so a copy with others can run this too.
+    ENVIRONMENTS.clear()
+    ENVIRONMENTS.update(dev="172.28.255.240/28", staging="172.29.255.240/28", prod="172.27.255.240/28")
+    PUBLIC[:], MANAGEMENT[:] = ["prod"], ["10.240.0.0/24"]
 
     def result(change, before=None):
         with tempfile.TemporaryDirectory() as temporary:
@@ -469,10 +488,17 @@ def self_test():
         for name in ("scripts/check.py", ".github/workflows/check.yml", ".github/CODEOWNERS"):
             refused(f"{name} and a network in one pull request", lambda copy: (
                 network(copy), (copy / name).write_text("# changed\n")), now)
-        # The command itself must fail too.
-        edit(DEV, "35.191.0.0/16", "0.0.0.0/0")(new)
-        done = subprocess.run([sys.executable, __file__, "--root", new], capture_output=True, text=True)
-        assert done.returncode == 1 and "sourceRanges" in done.stdout, done
+    # The lists at the top can hold a mistake too.
+    good = dict(ENVIRONMENTS)
+    for title, change in (("two control planes with one range", {"dev": good["prod"]}),
+                          ("a control plane in the management cluster's range", {"dev": "10.240.0.0/28"}),
+                          ("a control plane with public addresses", {"dev": "8.8.8.0/28"})):
+        ENVIRONMENTS.update(good | change)
+        refused(title, lambda copy: None)
+    ENVIRONMENTS.update(good)
+    assert not result(lambda copy: None)
+    del ENVIRONMENTS["prod"]
+    refused("a public address for an environment that is gone", add(EDGE))
     print("Known mistakes that were NOT refused:", failed or "none")
     return bool(failed)
 
