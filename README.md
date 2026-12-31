@@ -27,7 +27,7 @@ The address ranges are also in platform-management, in `apps/files/<folder>.json
 This is one of the steps in [platform-management](https://github.com/platform-factory/platform-management#add-an-environment), which also says how to name the folder.
 
 1. Add a line to `ENVIRONMENTS` at the top of [scripts/check.py](scripts/check.py): the folder, and a range of 16 addresses for the cluster's control plane, such as `172.26.255.240/28`. If it may have a public address, add it to `PUBLIC` too. Merge that first.
-2. Copy `staging/network.yaml` to the new folder. Replace `staging` with the folder everywhere, and choose ranges that no other environment uses. The check compares them all. For a public address, do the same with `prod/edge.yaml`, and change the domain.
+2. Copy `staging/network.yaml` to the new folder. Replace `staging` with the folder everywhere, and choose ranges that no other environment uses, with the same number after the slash. The check refuses any overlap. For a public address, do the same with `prod/edge.yaml`, and change the domain in all three places.
 
 After the merge, the file still does nothing. Its Argo CD application, `network-<folder>`, appears once platform-management declares the environment.
 

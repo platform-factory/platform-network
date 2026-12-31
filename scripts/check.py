@@ -36,7 +36,7 @@ def belongs():
     return {
         ".github/CODEOWNERS", ".github/workflows/check.yml", ".gitignore", "CITATION.cff", "LICENSE", "NOTICE",
         "README.md", "scripts/check.py", *(f"{env}/network.yaml" for env in ENVIRONMENTS),
-        *(f"{env}/edge.yaml" for env in PUBLIC),
+        *(f"{env}/edge.yaml" for env in PUBLIC if env in ENVIRONMENTS),
     }
 
 
@@ -164,7 +164,8 @@ def misplaced(root):
     for place, folders, files in os.walk(root):
         here = Path(place)
         if here == root:
-            folders[:] = [name for name in folders if name != ".git"]
+            # Git never commits this name. In a worktree it is a file.
+            folders[:], files = ([name for name in names if name != ".git"] for names in (folders, files))
         elif not folders and not files:
             # Git shows a submodule this way. Argo CD would fetch what it points to.
             wrong.append(f"{here.relative_to(root)}: an empty folder")
@@ -250,9 +251,16 @@ def problems(root, before=None):
         found = load(root)
     except ValueError as error:
         return [str(error)]
-    known, seen = expected(), set()
-    used = [("the management cluster", IPv4Network(cidr)) for cidr in MANAGEMENT]
-    used += [(f"the {env} control plane", IPv4Network(cidr)) for env, cidr in ENVIRONMENTS.items()]
+    known, seen, used = expected(), set(), []
+    elsewhere = [("the management cluster", cidr) for cidr in MANAGEMENT]
+    elsewhere += [(f"the {env} control plane", cidr) for env, cidr in ENVIRONMENTS.items()]
+    for owner, cidr in elsewhere:
+        if problem := private(cidr):
+            return [f"scripts/check.py: {owner}: {cidr} {problem}"]
+        new = IPv4Network(cidr)
+        wrong += [f"scripts/check.py: {owner}: {new} overlaps {old}, which belongs to {other}"
+                  for other, old in used if new.overlaps(old)]
+        used.append((owner, new))
     for file, doc in found:
         try:
             key = file, str(doc["kind"]), str(doc["metadata"]["name"])
@@ -480,6 +488,17 @@ def self_test():
         for name in ("scripts/check.py", ".github/workflows/check.yml", ".github/CODEOWNERS"):
             refused(f"{name} and a network in one pull request", lambda copy: (
                 network(copy), (copy / name).write_text("# changed\n")), now)
+    # The lists at the top can hold a mistake too.
+    good = dict(ENVIRONMENTS)
+    for title, change in (("two control planes with one range", {"dev": good["prod"]}),
+                          ("a control plane in the management cluster's range", {"dev": "10.240.0.0/28"}),
+                          ("a control plane with public addresses", {"dev": "8.8.8.0/28"})):
+        ENVIRONMENTS.update(good | change)
+        refused(title, lambda copy: None)
+    ENVIRONMENTS.update(good)
+    assert not result(lambda copy: None)
+    del ENVIRONMENTS["prod"]
+    refused("a public address for an environment that is gone", add(EDGE))
     print("Known mistakes that were NOT refused:", failed or "none")
     return bool(failed)
 
