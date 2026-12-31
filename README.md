@@ -9,7 +9,7 @@ Each environment's private network in Google Cloud, and its public address if it
 | [dev](dev/connection.yaml), [staging](staging/connection.yaml), [prod](prod/connection.yaml), [sharedprd](sharedprd/connection.yaml) `connection.yaml` | The private way for logs and metrics to reach `shared-prod`, see [below](#the-private-connection) |
 | [prod/edge.yaml](prod/edge.yaml) | Production's public front door: the address, the certificate and the web firewall |
 
-**In use since 30 December 2026**, in `dev`, `staging` and `prod`. [platform-management](https://github.com/platform-factory/platform-management) made these networks first. Taking them over changed nothing in Google Cloud.
+On 30 December 2026, this repository took over `dev`, `staging` and `prod` from [platform-management](https://github.com/platform-factory/platform-management) without changing the networks in Google Cloud. It now manages both shared environments too.
 
 Two programs on the management cluster do the work. Argo CD copies the files from GitHub to the cluster. Config Connector turns each object in them into the real thing in Google Cloud.
 
@@ -18,9 +18,9 @@ Two programs on the management cluster do the work. Argo CD copies the files fro
 A merge here changes nothing by itself. An administrator applies one environment at a time, dev first.
 
 1. **Open a pull request.** The check allows only the objects, lines and address ranges that fit the rules in [scripts/check.py](scripts/check.py). To allow something new, change those rules in an earlier pull request. The check refuses a pull request that changes a network file together with anything in `scripts/` or `.github/`.
-2. **Compare** from the merged commit: `kubectl diff -f dev/network.yaml` on the management cluster. It asks the cluster what would change and stores nothing. It should show only the change you want. Each object also shows the line `argocd.argoproj.io/tracking-id` as removed. That is Argo CD's own mark, so ignore it.
-3. **Apply that exact commit** to one environment: sync the Argo CD application `network-dev`, `network-staging` or `network-prod`. Use only a commit that is on `main`. Argo CD does not check this, so check first: `git merge-base --is-ancestor COMMIT origin/main`.
-4. **Look again.** `kubectl wait --for=condition=Ready -f dev/network.yaml --timeout=5m` should say `condition met` for every object. Then look at the thing you changed in Google Cloud, before you go on to the next environment.
+2. **Compare the whole folder** from the merged commit. For development, run `kubectl diff -f dev/` on the management cluster. It checks all files the sync will apply, including any private connection or public gateway settings. It stores nothing. It should show only the change you want. Each object also shows the line `argocd.argoproj.io/tracking-id` as removed. That is Argo CD's own mark, so ignore it.
+3. **Apply that exact commit** to one environment. Verify it is on `main` with `git merge-base --is-ancestor COMMIT origin/main`. Argo CD does not check this. Sync the application `network-<folder>`, where the folder is `dev`, `staging`, `prod`, `sharednp` or `sharedprd`.
+4. **Look again.** `kubectl wait --for=condition=Ready -f dev/ --timeout=5m` should say `condition met` for every object. Then look at the thing you changed in Google Cloud, before you go on to the next environment.
 
 The address ranges are also in platform-management, in `apps/files/<folder>.json`, because the cluster needs them. Change both.
 
@@ -31,7 +31,7 @@ This is one of the steps in [platform-management](https://github.com/platform-fa
 1. Add a line to `ENVIRONMENTS` at the top of [scripts/check.py](scripts/check.py): the folder, and a range of 16 addresses for the cluster's control plane, such as `172.26.255.240/28`. If it may have a public address, add it to `PUBLIC` too. Merge that first.
 2. Copy `staging/network.yaml` to the new folder. Replace `staging` with the folder everywhere, and choose ranges that no other environment uses, with the same number after the slash. The check refuses any overlap. For a public address, do the same with `prod/edge.yaml`, and change the domain in all three places.
 
-After the merge, the file still does nothing. Its Argo CD application, `network-<folder>`, appears once platform-management declares the environment.
+After the merge, the network stays unchanged. When management declares the environment, sync `network-<folder>` and the environment’s machine grants before [activating the request](https://github.com/platform-factory/platform-management#activation). Wait to sync registry access until you have verified project ownership.
 
 ## The private connection
 
