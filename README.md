@@ -5,8 +5,8 @@ Each environment's private network in Google Cloud, and its public address if it
 | File | What it describes |
 |---|---|
 | [dev](dev/network.yaml), [staging](staging/network.yaml), [prod](prod/network.yaml) `network.yaml` | The private network, the address ranges for machines, pods and services, the way out to the internet, and the firewall rule that lets in Google's health checks |
-| [sharednp](sharednp/network.yaml), [sharedprd](sharedprd/network.yaml) `network.yaml` | The same, for the two [shared services environments](https://github.com/platform-factory/platform-factory/blob/main/docs/adr/0038-two-shared-services-environments.md). **Not created yet** |
-| [sharedprd](sharedprd/connection.yaml) `connection.yaml` | The private way for logs and metrics to reach `shared-prod`. **Not created yet**, see [below](#the-private-connection) |
+| [sharednp](sharednp/network.yaml), [sharedprd](sharedprd/network.yaml) `network.yaml` | The same, for the two [shared services environments](https://github.com/platform-factory/platform-factory/blob/main/docs/adr/0038-two-shared-services-environments.md) |
+| [sharedprd](sharedprd/connection.yaml) `connection.yaml` | The private way for logs and metrics to reach `shared-prod`, see [below](#the-private-connection) |
 | [prod/edge.yaml](prod/edge.yaml) | Production's public front door: the address, the certificate and the web firewall |
 
 **In use since 30 December 2026**, in `dev`, `staging` and `prod`. [platform-management](https://github.com/platform-factory/platform-management) made these networks first. Taking them over changed nothing in Google Cloud.

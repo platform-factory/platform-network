@@ -4,7 +4,7 @@
 # Google gives every sender an address from this range on the way, so the receiver never sees the real one.
 # platform-config has the same range in fleet/dev/values.yaml, so change both.
 #
-# The other half, the service attachment, can only be added once the receiver runs. The README says how.
+# The other half is below: the service attachment, which leads to the receiver.
 apiVersion: compute.cnrm.cloud.google.com/v1beta1
 kind: ComputeSubnetwork
 metadata:
@@ -22,3 +22,35 @@ spec:
   region: us-central1
   purpose: PRIVATE_SERVICE_CONNECT
   ipCidrRange: 10.163.0.0/24
+---
+# Lets exactly three projects reach the receiver, with one connection each.
+apiVersion: compute.cnrm.cloud.google.com/v1beta1
+kind: ComputeServiceAttachment
+metadata:
+  name: sharedprd-receiver
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+spec:
+  projectRef:
+    name: pf-b62b8328-sharedprd-platform
+  location: us-central1
+  connectionPreference: ACCEPT_MANUAL
+  consumerAcceptLists:
+    - projectRef:
+        name: pf-b62b8328-dev-platform
+      connectionLimit: 1
+    - projectRef:
+        name: pf-b62b8328-staging-platform
+      connectionLimit: 1
+    - projectRef:
+        name: pf-b62b8328-prod-platform
+      connectionLimit: 1
+  natSubnets:
+    - name: sharedprd-connection
+  enableProxyProtocol: false
+  targetServiceRef:
+    external: projects/pf-b62b8328-sharedprd-platform/regions/us-central1/forwardingRules/k8s2-tcp-kokh2550-platform-receiver-receiver-j0p8uiin
