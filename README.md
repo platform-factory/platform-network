@@ -1,6 +1,6 @@
 # Platform network
 
-Each environment's private network in Google Cloud, and production's public address. One folder for each environment.
+Each environment's private network in Google Cloud, and its public address if it has one. One folder for each environment.
 
 | File | What it describes |
 |---|---|
@@ -20,7 +20,16 @@ A merge here changes nothing by itself. An administrator applies one environment
 3. **Apply that exact commit** to one environment: sync the Argo CD application `network-dev`, `network-staging` or `network-prod`. Use only a commit that is on `main`. Argo CD does not check this, so check first: `git merge-base --is-ancestor COMMIT origin/main`.
 4. **Look again.** `kubectl wait --for=condition=Ready -f dev/network.yaml --timeout=5m` should say `condition met` for every object. Then look at the thing you changed in Google Cloud, before you go on to the next environment.
 
-The address ranges are also in platform-management, in `apps/files/dev.json`, `staging.json` and `prod.json`, because the cluster needs them. Change both.
+The address ranges are also in platform-management, in `apps/files/<folder>.json`, because the cluster needs them. Change both.
+
+## Add an environment
+
+This is one of the steps in [platform-management](https://github.com/platform-factory/platform-management#add-an-environment), which also says how to name the folder.
+
+1. Add a line to `ENVIRONMENTS` at the top of [scripts/check.py](scripts/check.py): the folder, and a range of 16 addresses for the cluster's control plane, such as `172.26.255.240/28`. If it may have a public address, add it to `PUBLIC` too. Merge that first.
+2. Copy `staging/network.yaml` to the new folder. Replace `staging` with the folder everywhere, and choose ranges that no other environment uses. The check compares them all. For a public address, do the same with `prod/edge.yaml`, and change the domain.
+
+After the merge, the file still does nothing. Its Argo CD application, `network-<folder>`, appears once platform-management declares the environment.
 
 ## What cannot be edited
 
@@ -64,6 +73,6 @@ Config Connector also refuses a change to the lines below. The comparison then s
 
 ## Use your own copy
 
-Change `PREFIX` and the ranges in `ELSEWHERE` at the top of [scripts/check.py](scripts/check.py), and the project names in the files. The check then lists the files that still have ours. It cannot know your address ranges, region or public domain, so change those yourself. If you have no public domain, leave out `prod/edge.yaml`. If you use something other than Cloudflare in front, replace its addresses there.
+Change the four values at the top of [scripts/check.py](scripts/check.py), and the project names in the files. The check then lists the files that still have ours. `ENVIRONMENTS` lists your environments, which can have other names than ours. The check cannot know your address ranges, region or public domain, so change those yourself. If you have no public domain, leave out `prod/edge.yaml`. If you use something other than Cloudflare in front, replace its addresses there.
 
 Push this first version straight to your `main`, because the check there still has our values and would refuse yours in a pull request.
