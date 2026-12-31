@@ -5,9 +5,11 @@ Each environment's private network in Google Cloud, and its public address if it
 | File | What it describes |
 |---|---|
 | [dev](dev/network.yaml), [staging](staging/network.yaml), [prod](prod/network.yaml) `network.yaml` | The private network, the address ranges for machines, pods and services, the way out to the internet, and the firewall rule that lets in Google's health checks |
+| [sharednp](sharednp/network.yaml), [sharedprd](sharedprd/network.yaml) `network.yaml` | The same, for the two [shared services environments](https://github.com/platform-factory/platform-factory/blob/main/docs/adr/0038-two-shared-services-environments.md). **Not created yet** |
+| [sharedprd](sharedprd/connection.yaml) `connection.yaml` | The private way for logs and metrics to reach `shared-prod`. **Not created yet**, see [below](#the-private-connection) |
 | [prod/edge.yaml](prod/edge.yaml) | Production's public front door: the address, the certificate and the web firewall |
 
-**In use since 30 December 2026**, in all three environments. [platform-management](https://github.com/platform-factory/platform-management) made these networks first. Taking them over changed nothing in Google Cloud.
+**In use since 30 December 2026**, in `dev`, `staging` and `prod`. [platform-management](https://github.com/platform-factory/platform-management) made these networks first. Taking them over changed nothing in Google Cloud.
 
 Two programs on the management cluster do the work. Argo CD copies the files from GitHub to the cluster. Config Connector turns each object in them into the real thing in Google Cloud.
 
@@ -31,6 +33,62 @@ This is one of the steps in [platform-management](https://github.com/platform-fa
 
 After the merge, the file still does nothing. Its Argo CD application, `network-<folder>`, appears once platform-management declares the environment.
 
+## The private connection
+
+The networks are separate on purpose, so no traffic can pass between them. This is the one exception. Think of a mail slot: `dev`, `staging` and `prod` can each push logs and metrics through their own, and nobody can reach back through it. One slot does not lead to another. Google calls this **Private Service Connect**. Who may send, and under which name it is stored, is decided by the receiver in [platform-config](https://github.com/platform-factory/platform-config/tree/main/fleet/tools).
+
+It costs about $40 a month: $7 for each sender's address, and $18 for the load balancer in front of the receiver. On top comes about $0.02 for each GiB sent.
+
+**The order matters**, because each step needs the one before it. First, platform-management must let Argo CD make the two new kinds of object here, `ComputeForwardingRule` and `ComputeServiceAttachment`. Merge and sync that before anything below.
+
+1. Sync `network-sharedprd`. This makes the small range that senders appear to come from.
+2. Switch on the receiver in platform-config. The cluster then makes a load balancer with a name that Google picks. The cluster writes it on the `Service`:
+
+   ```sh
+   kubectl -n platform-receiver describe service receiver | grep tcp-forwarding-rule
+   ```
+
+3. Add the attachment to `sharedprd/connection.yaml`, with that name at the end of the last line. Merge, sync `network-sharedprd`, and wait until it is `Ready`.
+
+   ```yaml
+   ---
+   # Lets exactly three projects reach the receiver, with one connection each.
+   apiVersion: compute.cnrm.cloud.google.com/v1beta1
+   kind: ComputeServiceAttachment
+   metadata:
+     name: sharedprd-receiver
+     namespace: environments
+     labels:
+       app.kubernetes.io/managed-by: platform-management
+     annotations:
+       cnrm.cloud.google.com/deletion-policy: abandon
+       cnrm.cloud.google.com/state-into-spec: absent
+   spec:
+     projectRef:
+       name: pf-b62b8328-sharedprd-platform
+     location: us-central1
+     connectionPreference: ACCEPT_MANUAL
+     consumerAcceptLists:
+       - projectRef:
+           name: pf-b62b8328-dev-platform
+         connectionLimit: 1
+       - projectRef:
+           name: pf-b62b8328-staging-platform
+         connectionLimit: 1
+       - projectRef:
+           name: pf-b62b8328-prod-platform
+         connectionLimit: 1
+     natSubnets:
+       - name: sharedprd-connection
+     enableProxyProtocol: false
+     targetServiceRef:
+       external: projects/pf-b62b8328-sharedprd-platform/regions/us-central1/forwardingRules/NAME-FROM-STEP-2
+   ```
+
+4. Add each sender's own `connection.yaml`, with its address and what that leads to. Not earlier: the next sync for any other reason would start paying for an address that leads nowhere. Sync `network-dev`. Then switch on development's collector in platform-config. Look at it for a while before you do staging, and then production.
+
+**While the attachment exists, Google refuses to change or delete the load balancer behind it.** A new load balancer has a new name, and the attachment cannot be pointed at it. So to replace the receiver's `Service`, [remove the attachment](#remove-something) first, also in Google Cloud, and then repeat steps 2 and 3.
+
 ## What cannot be edited
 
 The check keeps every name, project and link between objects the same, because clusters and the gateway depend on them. A renamed object would be a second object, not a changed one.
@@ -47,6 +105,8 @@ Config Connector also refuses a change to the lines below. The comparison then s
 | Domain proof | The domain and the type |
 | Certificate | The domains and the location |
 | Certificate map entry | The hostname and the map |
+| Private connection's address | Everything |
+| Private connection's attachment | The region and the load balancer it leads to |
 
 **The comparison does not see every limit.** It also accepts a smaller or a different range for a subnet, but Google only lets the main range grow. So a larger range cannot be undone. The pod and service ranges cannot change while a cluster uses them.
 
@@ -73,6 +133,6 @@ Config Connector also refuses a change to the lines below. The comparison then s
 
 ## Use your own copy
 
-Change the four values at the top of [scripts/check.py](scripts/check.py), and the project names in the files. The check then lists the files that still have ours. `ENVIRONMENTS` lists your environments, which can have other names than ours. The check cannot know your address ranges, region or public domain, so change those yourself. If you have no public domain, leave out `prod/edge.yaml`. If you use something other than Cloudflare in front, replace its addresses there.
+Change the six values at the top of [scripts/check.py](scripts/check.py), and the project names in the files. The check then lists the files that still have ours. `ENVIRONMENTS` lists your environments, which can have other names than ours. The check cannot know your address ranges, region or public domain, so change those yourself. If you have no public domain, leave out `prod/edge.yaml`. If you use something other than Cloudflare in front, replace its addresses there.
 
 Push this first version straight to your `main`, because the check there still has our values and would refuse yours in a pull request.

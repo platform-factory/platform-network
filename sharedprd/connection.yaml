@@ -1,0 +1,24 @@
+# Where the logs and metrics of the other environments come in. Nothing can go back out this way.
+# Google calls this Private Service Connect.
+#
+# Google gives every sender an address from this range on the way, so the receiver never sees the real one.
+# platform-config has the same range in fleet/dev/values.yaml, so change both.
+#
+# The other half, the service attachment, can only be added once the receiver runs. The README says how.
+apiVersion: compute.cnrm.cloud.google.com/v1beta1
+kind: ComputeSubnetwork
+metadata:
+  name: sharedprd-connection
+  namespace: environments
+  labels:
+    app.kubernetes.io/managed-by: platform-management
+  annotations:
+    cnrm.cloud.google.com/deletion-policy: abandon
+    cnrm.cloud.google.com/state-into-spec: absent
+    cnrm.cloud.google.com/project-id: pf-b62b8328-sharedprd-platform
+spec:
+  networkRef:
+    name: sharedprd-vpc
+  region: us-central1
+  purpose: PRIVATE_SERVICE_CONNECT
+  ipCidrRange: 10.163.0.0/24
